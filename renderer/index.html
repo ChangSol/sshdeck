@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<title>SSHDeck</title>
+<link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="side-head">
+      <span class="side-title">세션</span>
+      <button id="btnNewSession" title="새 세션">+ 세션</button>
+      <button id="btnNewFolder" title="새 폴더">+ 폴더</button>
+    </div>
+    <input id="treeFilter" type="search" placeholder="이름 또는 호스트 검색">
+    <div id="tree"></div>
+    <div class="side-head snip-head">
+      <span class="side-title" title="누르면 현재 터미널에 명령을 넣습니다. Enter 는 직접 눌러야 실행됩니다.">자주 쓰는 명령</span>
+      <button id="btnNewSnippet" title="새 명령">+ 명령</button>
+    </div>
+    <div id="snippets"></div>
+    <div class="side-foot">
+      <button id="btnImport" title="~/.ssh/config 의 Host 를 세션으로 가져옵니다">~/.ssh/config 가져오기</button>
+    </div>
+  </aside>
+  <div class="resizer" id="sideResizer"></div>
+
+  <main id="main">
+    <div id="topbar">
+      <div id="tabs"></div>
+      <div id="tools">
+        <button id="btnSplitRow" title="좌우 분할 (Cmd+D)">좌우 분할</button>
+        <button id="btnSplitCol" title="상하 분할 (Cmd+Shift+D)">상하 분할</button>
+        <button id="btnBroadcast" title="현재 탭의 모든 분할 창에 같은 입력을 보냅니다 (Cmd+Shift+I)">동시 입력</button>
+        <button id="btnSftp" title="SFTP 파일 브라우저 (Cmd+B)">SFTP</button>
+      </div>
+    </div>
+    <div id="body">
+      <div id="workspace">
+        <div id="empty">
+          <p class="big">열린 세션이 없습니다</p>
+          <p>왼쪽 목록에서 세션을 더블클릭하면 새 탭으로 접속합니다.</p>
+          <p>세션이나 폴더를 우클릭하면 분할로 열 수 있습니다.</p>
+        </div>
+      </div>
+      <div class="resizer" id="sftpResizer" hidden></div>
+      <section id="sftp" hidden>
+        <div class="sftp-head">
+          <button id="sftpUp" title="상위 폴더">상위</button>
+          <input id="sftpPath" spellcheck="false">
+          <button id="sftpRefresh" title="새로고침">새로고침</button>
+        </div>
+        <div class="sftp-head">
+          <button id="sftpUpload">업로드</button>
+          <button id="sftpDownload">다운로드</button>
+          <button id="sftpMkdir">새 폴더</button>
+          <button id="sftpLog" title="앱이 이 서버에 실제로 보낸 요청(SFTP 동작, 위치 조회 명령)을 봅니다">기록</button>
+          <button id="sftpFollow" class="on" title="터미널에서 폴더를 옮기면(cd) 파일 목록도 그 폴더로 따라갑니다">터미널 따라가기</button>
+          <span class="sftp-target" id="sftpTarget"></span>
+        </div>
+        <div id="sftpList"></div>
+        <div id="sftpJobs"></div>
+        <div class="sftp-hint">Finder 에서 파일이나 폴더를 여기로 끌어다 놓으면 업로드됩니다.</div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<dialog id="sessionDlg">
+  <form id="sessionForm" autocomplete="off">
+    <h3 id="sessionDlgTitle">세션</h3>
+    <label>이름<input name="name" placeholder="비우면 호스트 이름을 씁니다"></label>
+    <label>폴더<input name="folder" list="folderList" placeholder="예: 회사/dev"></label>
+    <datalist id="folderList"></datalist>
+    <div class="row">
+      <label class="grow">호스트<input name="host" required></label>
+      <label class="w90">포트<input name="port" type="number" min="1" max="65535" value="22" required></label>
+    </div>
+    <label>사용자<input name="user" required></label>
+    <label>인증 방식
+      <select name="auth">
+        <option value="password">비밀번호</option>
+        <option value="key">키 파일</option>
+        <option value="agent">SSH agent / 기본 키 (~/.ssh/id_*)</option>
+      </select>
+    </label>
+    <label data-auth="password">비밀번호<input name="password" type="password"></label>
+    <label data-auth="password" data-need="hasPassword" class="check"><input name="clearPassword" type="checkbox">저장된 비밀번호 지우기</label>
+    <label data-auth="key">키 파일
+      <span class="row"><input name="keyPath" class="grow" placeholder="~/.ssh/id_ed25519"><button type="button" id="pickKey">찾기</button></span>
+    </label>
+    <label data-auth="key">키 암호 (passphrase)<input name="passphrase" type="password"></label>
+    <label data-auth="key" data-need="hasPassphrase" class="check"><input name="clearPassphrase" type="checkbox">저장된 키 암호 지우기</label>
+    <label>점프 호스트<select name="jumpId"></select></label>
+    <div class="steps">
+      <div class="steps-head">
+        <span>접속 후 자동 입력</span>
+        <button type="button" id="stepAdd">+ 단계</button>
+      </div>
+      <div id="stepList"></div>
+      <p class="note" id="stepNote">접속하면 위에서부터 한 줄씩 입력하고 Enter 를 누릅니다. 비밀번호는 "비밀값"을 체크하세요. 서버가 입력을 요청할 때만 보내고, 거부되면 멈춥니다. 직접 키를 누르면 남은 단계는 중단됩니다.</p>
+    </div>
+    <label class="check" title="SHA-1 기반 ssh-rsa 호스트 키와 hmac-sha1 을 허용합니다. 오래된 서버에만 켜세요."><input name="legacy" type="checkbox">구형 서버 호환 (ssh-rsa, hmac-sha1 허용)</label>
+    <p class="note">세션 정보는 모두 macOS Keychain 키로 암호화해 저장합니다. 비밀번호를 비워 두면 접속할 때 묻습니다.</p>
+    <p class="err" id="sessionErr"></p>
+    <div class="actions">
+      <button type="button" id="sessionCancel">취소</button>
+      <button type="submit" class="primary">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="snippetDlg">
+  <form id="snippetForm" autocomplete="off">
+    <h3 id="snippetDlgTitle">명령</h3>
+    <label>이름<input name="name" placeholder="비우면 명령 앞부분을 씁니다"></label>
+    <label>명령<input name="command" spellcheck="false" required placeholder="예: scp {file} app@target:/data/"></label>
+    <p class="note">누르면 현재 터미널에 그대로 넣고, 실행은 Enter 를 직접 눌러야 합니다.<br>{file} 은 SFTP 패널에서 고른 파일의 경로로, {dir} 은 SFTP 패널의 현재 폴더로 바뀝니다.<br>비밀번호는 여기에 적지 마세요. 화면에 그대로 보입니다.</p>
+    <p class="err" id="snippetErr"></p>
+    <div class="actions">
+      <button type="button" id="snippetCancel">취소</button>
+      <button type="submit" class="primary">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="logDlg">
+  <h3 id="logTitle">기록</h3>
+  <p class="note">SFTP 패널에서 한 동작을 앱이 서버에 실제로 어떤 요청으로 보냈는지 보여 줍니다. 터미널에 직접 친 명령은 기록하지 않습니다. 앱을 끄면 사라지고 파일로 저장하지 않습니다.</p>
+  <pre id="logBody"></pre>
+  <div class="actions">
+    <button type="button" id="logClear">지우기</button>
+    <button type="button" id="logClose" class="primary">닫기</button>
+  </div>
+</dialog>
+
+<dialog id="promptDlg">
+  <form id="promptForm" autocomplete="off">
+    <h3 id="promptTitle"></h3>
+    <input id="promptInput">
+    <div class="actions">
+      <button type="button" id="promptCancel">취소</button>
+      <button type="submit" class="primary">확인</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" hidden></div>
+
+<script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+<script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
