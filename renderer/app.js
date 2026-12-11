@@ -44,7 +44,11 @@ const setPref = (key, value) => {
 const S = {
   sessions: [], folders: [], snippets: [], tabs: [], activeTab: null, panes: new Map(),
   collapsed: new Set(), filter: '', sftpOpen: false, follow: pref('follow', true) !== false,
+  fontSize: 13,
 };
+const FONT_SIZE = { min: 9, max: 24, base: 13 };
+const clampFont = (n) => Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(Number(n) || FONT_SIZE.base)));
+S.fontSize = clampFont(pref('fontSize', FONT_SIZE.base));
 const sessionById = (id) => S.sessions.find((s) => s.id === id);
 const tabById = (id) => S.tabs.find((t) => t.id === id);
 const curTab = () => tabById(S.activeTab);
@@ -136,7 +140,7 @@ function renderTree() {
     const here = S.sessions.filter((s) => (s.folder || '') === folder && match(s)).sort((a, b) => a.name.localeCompare(b.name));
     for (const s of here) {
       out.push(h('div', {
-        class: `node session${live.has(s.id) ? ' live' : ''}`, style: pad(depth),
+        class: `node session${live.has(s.id) ? ' live' : ''}`, style: pad(depth), 'data-id': s.id,
         title: `${s.user}@${s.host}:${s.port}${s.jumpId ? `  (점프: ${sessionById(s.jumpId)?.name || '?'})` : ''}${s.steps?.length ? `  (자동 입력 ${s.steps.length}단계)` : ''}`,
         ondblclick: () => openTab([s.id]),
         oncontextmenu: (e) => sessionMenu(e, s),
@@ -365,7 +369,7 @@ function createPane(sessionId) {
     termEl);
   const term = new Terminal({
     fontFamily: 'Menlo, Monaco, "Apple SD Gothic Neo", monospace',
-    fontSize: 13,
+    fontSize: S.fontSize,
     cursorBlink: true,
     scrollback: 10000,
     macOptionIsMeta: true,
@@ -373,7 +377,7 @@ function createPane(sessionId) {
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
-  const pane = { id, sessionId, name: s.name, el, termEl, stateEl, term, fit, state: 'new', opened: false, cwd: '', termCwd: '', cwdTimer: 0, log: [], tab: null, raf: 0 };
+  const pane = { id, sessionId, name: s.name, el, termEl, stateEl, term, fit, state: 'new', opened: false, cwd: '', termCwd: '', cwdTimer: 0, copyTimer: 0, log: [], tab: null, raf: 0 };
   term.attachCustomKeyEventHandler((e) => {
     const seq = editKey(e);
     if (!seq) return true;
@@ -382,6 +386,14 @@ function createPane(sessionId) {
   });
   term.onData((d) => onInput(pane, d));
   term.onBinary((d) => onInput(pane, d, true));
+  // 범위를 선택하면 바로 클립보드에 복사한다. 끌어서 고르는 동안에는 여러 번 바뀌므로 멈춘 뒤 한 번만 복사한다.
+  term.onSelectionChange(() => {
+    clearTimeout(pane.copyTimer);
+    pane.copyTimer = setTimeout(() => {
+      const text = S.panes.has(id) && term.hasSelection() ? term.getSelection() : '';
+      if (text) api.clip.write(text);
+    }, 150);
+  });
   term.onResize(({ cols, rows }) => { if (pane.state === 'ready') api.ssh.resize(id, cols, rows); });
   // 동시 입력 중 줄바꿈이 든 내용을 붙여넣으면 모든 창에서 바로 실행되므로 먼저 확인받는다.
   termEl.addEventListener('paste', async (e) => {
@@ -603,6 +615,8 @@ function closePane(id) {
   if (!pane) return;
   const tab = tabById(pane.tab);
   api.ssh.close(id);
+  clearTimeout(pane.copyTimer);
+  clearTimeout(pane.cwdTimer);
   pane.ro.disconnect();
   pane.term.dispose();
   pane.el.remove();
@@ -934,18 +948,133 @@ function makeResizer(handle, target, fromRight, min, max) {
 makeResizer($('#sideResizer'), $('#sidebar'), false, 170, 480);
 makeResizer($('#sftpResizer'), $('#sftp'), true, 260, 800);
 
+// ---------- 단축키 ----------
+// 탭 이동: 마지막에서 다음으로 가면 처음으로 돌아간다.
+function cycleTab(step) {
+  if (S.tabs.length < 2) return;
+  const i = S.tabs.findIndex((t) => t.id === S.activeTab);
+  activateTab(S.tabs[(i + step + S.tabs.length) % S.tabs.length].id);
+}
+
+// 분할 창 이동: 화면에서 그 방향에 있는 창 중 가장 가까운 창으로 간다.
+function movePane(dir) {
+  const tab = curTab();
+  const cur = activePane();
+  if (!tab || !cur) return;
+  const a = cur.el.getBoundingClientRect();
+  const mid = (r) => [r.left + r.width / 2, r.top + r.height / 2];
+  const [ax, ay] = mid(a);
+  let best = null;
+  let bestDist = Infinity;
+  for (const p of tabPanes(tab)) {
+    if (p === cur) continue;
+    const b = p.el.getBoundingClientRect();
+    const inDir = { left: b.right <= a.left + 1, right: b.left >= a.right - 1, up: b.bottom <= a.top + 1, down: b.top >= a.bottom - 1 }[dir];
+    if (!inDir) continue;
+    const [bx, by] = mid(b);
+    const dist = Math.hypot(bx - ax, by - ay);
+    if (dist < bestDist) { bestDist = dist; best = p; }
+  }
+  if (best) { setActivePane(best.id); focusActive(); }
+}
+
+function setFontSize(n) {
+  const size = clampFont(n);
+  if (size === S.fontSize) return;
+  S.fontSize = size;
+  setPref('fontSize', size);
+  for (const p of S.panes.values()) {
+    p.term.options.fontSize = size;
+    if (p.opened) scheduleFit(p);
+  }
+}
+
+// 터미널에 커서가 있으면 터미널 내용 전체를, 입력 칸이면 그 칸의 글자를 고른다.
+function selectAll() {
+  const el = document.activeElement;
+  const pane = [...S.panes.values()].find((p) => p.term.textarea === el);
+  if (pane) pane.term.selectAll();
+  else if (typeof el?.select === 'function') el.select();
+}
+
+function findSession() {
+  const input = $('#treeFilter');
+  input.focus();
+  input.select();
+}
+$('#treeFilter').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key !== 'Enter' && e.key !== 'Escape') return;
+  // Enter 는 맨 위 세션을 연다. 어느 쪽이든 검색어를 비우고 터미널로 돌아간다.
+  const first = e.key === 'Enter' && $('#tree .node.session');
+  e.target.value = '';
+  S.filter = '';
+  renderTree();
+  if (first) openTab([first.dataset.id]);
+  else focusActive();
+});
+
+const COMMANDS = {
+  newSession: () => editSession(null),
+  findSession,
+  splitRow: () => splitPane('row'),
+  splitCol: () => splitPane('col'),
+  closePane: () => { const p = activePane(); if (p) closePane(p.id); },
+  closeTab: () => { if (S.activeTab) closeTab(S.activeTab); },
+  prevTab: () => cycleTab(-1),
+  nextTab: () => cycleTab(1),
+  paneLeft: () => movePane('left'),
+  paneRight: () => movePane('right'),
+  paneUp: () => movePane('up'),
+  paneDown: () => movePane('down'),
+  clear: () => activePane()?.term.clear(),
+  broadcast: toggleBroadcast,
+  sftp: toggleSftp,
+  fontUp: () => setFontSize(S.fontSize + 1),
+  fontDown: () => setFontSize(S.fontSize - 1),
+  fontReset: () => setFontSize(FONT_SIZE.base),
+  selectAll,
+};
+for (let n = 1; n <= 9; n++) COMMANDS[`tab${n}`] = () => { if (S.tabs[n - 1]) activateTab(S.tabs[n - 1].id); };
+
+// 대화상자가 열려 있으면 그 안의 입력에 방해되지 않게 전체 선택만 받는다.
+function runCommand(name) {
+  if (!Object.hasOwn(COMMANDS, name)) return;
+  if (name !== 'selectAll' && document.querySelector('dialog[open]')) return;
+  COMMANDS[name]();
+}
+// 메뉴에서 고른 명령. 단축키를 메뉴가 먼저 가로채는 경우에도 이 길로 들어온다.
+api.on('menu:cmd', runCommand);
+
+// 한글 입력 상태에서도 같은 키로 동작하도록 글자(key)가 아닌 자판 위치(code)로 판단한다.
+function shortcutOf(e) {
+  if (!e.metaKey || e.ctrlKey) return null;
+  const shift = e.shiftKey;
+  if (e.altKey) return shift ? null : { ArrowLeft: 'paneLeft', ArrowRight: 'paneRight', ArrowUp: 'paneUp', ArrowDown: 'paneDown' }[e.key] || null;
+  const plain = (name) => (shift ? null : name);
+  switch (e.code) {
+    case 'KeyD': return shift ? 'splitCol' : 'splitRow';
+    case 'KeyW': return shift ? 'closeTab' : 'closePane';
+    case 'KeyI': return shift ? 'broadcast' : null;
+    case 'KeyB': return plain('sftp');
+    case 'KeyN': return plain('newSession');
+    case 'KeyP': return plain('findSession');
+    case 'KeyK': return plain('clear');
+    case 'KeyA': return plain('selectAll');
+    case 'Equal': return 'fontUp';
+    case 'Minus': return plain('fontDown');
+    case 'Digit0': return plain('fontReset');
+    case 'BracketLeft': return shift ? 'prevTab' : null;
+    case 'BracketRight': return shift ? 'nextTab' : null;
+    default: return /^Digit[1-9]$/.test(e.code) ? plain(`tab${e.code.slice(5)}`) : null;
+  }
+}
 window.addEventListener('keydown', (e) => {
-  if (!e.metaKey || e.altKey || e.ctrlKey || document.querySelector('dialog[open]')) return;
-  const k = e.key.toLowerCase();
-  let handled = true;
-  if (k === 'd') splitPane(e.shiftKey ? 'col' : 'row');
-  else if (k === 'w' && !e.shiftKey) { const p = activePane(); if (p) closePane(p.id); }
-  else if (k === 'i' && e.shiftKey) toggleBroadcast();
-  else if (k === 'b' && !e.shiftKey) toggleSftp();
-  else if (k === 'n' && !e.shiftKey) editSession(null);
-  else if (/^[1-9]$/.test(k) && S.tabs[Number(k) - 1]) activateTab(S.tabs[Number(k) - 1].id);
-  else handled = false;
-  if (handled) { e.preventDefault(); e.stopPropagation(); }
+  const name = shortcutOf(e);
+  if (!name) return;
+  e.preventDefault();
+  e.stopPropagation();
+  runCommand(name);
 }, true);
 
 // ---------- boot ----------

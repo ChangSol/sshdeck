@@ -1,6 +1,6 @@
 'use strict';
 // ui-smoke.js 가 Electron 의 진입점으로 실행한다. 앱 본체(main.js)에는 테스트 코드를 두지 않는다.
-const { app, dialog } = require('electron');
+const { app, dialog, clipboard, Menu } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -18,6 +18,9 @@ let syncAnswer = 0;
 dialog.showMessageBox = async (_w, o) => { boxes.push(o.message); return { response: boxAnswer(o) }; };
 dialog.showMessageBoxSync = (_w, o) => { boxes.push(o.message); return syncAnswer; };
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path.join(T.tmp, 'back')] });
+// 클립보드는 실제 시스템 클립보드 대신 기록만 한다 (테스트가 사용자의 클립보드를 덮어쓰지 않게).
+const clips = [];
+clipboard.writeText = (text) => { clips.push(text); };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -125,6 +128,28 @@ async function run(win) {
   R.editKeys = await until(`/^k-23$/m.test(__screen(activePane()))`, 6000);
   await settle();
 
+  // D3. 단축키와 범위 선택 자동 복사 (실제 키 이벤트와 메뉴 클릭으로 실행)
+  const cmdKey = (code, k, extra = {}) => js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { code: ${JSON.stringify(code)}, key: ${JSON.stringify(k)}, metaKey: true, ...${JSON.stringify(extra)}, bubbles: true, cancelable: true })); true`);
+  const menuClick = (label) => Menu.getApplicationMenu().items.flatMap((m) => m.submenu?.items || []).find((i) => i.label === label).click();
+  await js(`activePane().term.focus(); true`);
+  await cmdKey('KeyA', 'a');
+  await wait(500);
+  const selected = await js(`activePane().term.getSelection()`);
+  R.autoCopy = selected.includes('k-23') && clips.length === 1 && clips[0] === selected;
+  await js(`activePane().term.clearSelection(); true`);
+  await js(`globalThis.__dev = tabPanes(curTab()).map((p) => p.id); setActivePane(__dev[0]); activePane().term.focus(); true`);
+  await cmdKey('ArrowDown', 'ArrowDown', { altKey: true });
+  const down = await js(`curTab().active === __dev[1]`);
+  await cmdKey('ArrowRight', 'ArrowRight', { altKey: true });
+  R.paneMove = down && await js(`curTab().active === __dev[2]`);
+  await js(`setActivePane(__dev[0]); activePane().term.focus(); true`);
+  menuClick('글자 크게');
+  const bigger = await until(`activePane().term.options.fontSize === 14`, 2000);
+  await cmdKey('Digit0', '0');
+  R.fontSize = bigger && await js(`[...S.panes.values()].every((p) => p.term.options.fontSize === 13)`);
+  await cmdKey('KeyK', 'k');
+  R.clearKey = await js(`__screen(activePane()).split('\\n').filter((l) => l.trim()).length <= 1 && !__screen(activePane()).includes('k-23')`);
+
   // E. SFTP: Finder 에서 끌어다 놓기 업로드 (실제 드래그 이벤트를 주입)
   const remote = path.join(T.tmp, 'remote');
   R.sftpOpenByDefault = await js(`S.sftpOpen && !document.querySelector('#sftp').hidden && document.querySelector('#btnSftp').className === 'on'`);
@@ -222,6 +247,17 @@ async function run(win) {
 
   // K. 저장된 비밀번호 지우기
   R.clearPassword = await js(`api.store.saveSession({ ...S.sessions.find((s) => s.name === 'pw-saved'), clearPassword: true }).then((st) => st.sessions.find((s) => s.name === 'pw-saved').hasPassword === false)`);
+
+  // K2. 탭 이동, 세션 찾기 (Cmd+P 로 검색 칸에 가서 Enter 로 연다)
+  const tabIdx = await js(`S.tabs.indexOf(curTab())`);
+  await cmdKey('BracketRight', '}', { shiftKey: true });
+  R.tabCycle = await js(`S.tabs.indexOf(curTab()) === (${tabIdx} + 1) % S.tabs.length`);
+  const tabCount = await js(`S.tabs.length`);
+  await cmdKey('KeyP', 'p');
+  const inFilter = await js(`document.activeElement.id === 'treeFilter'`);
+  await js(`(() => { const f = document.activeElement; f.value = 'dev-2'; f.dispatchEvent(new Event('input')); f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  R.findSession = inFilter && await until(`S.tabs.length === ${tabCount + 1} && tabPanes(curTab())[0].name === 'dev-2'`, 3000);
+  R.findSession = R.findSession && await js(`document.querySelector('#treeFilter').value === '' && S.filter === ''`);
 
   // L. 분할 창 닫기, 연결 중 창 닫기 확인
   const before = await js(`S.panes.size`);

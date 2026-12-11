@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, Menu, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, session, clipboard } = require('electron');
 const { fileURLToPath } = require('url');
 const path = require('path');
 const crypto = require('crypto');
@@ -10,6 +10,7 @@ const sftp = require('./src/sftp');
 const sshconfig = require('./src/sshconfig');
 
 const IMPORT_FOLDER = 'ssh-config';
+const CLIP_MAX = 10 * 1024 * 1024;
 const INDEX_HTML = path.join(__dirname, 'renderer', 'index.html');
 let win = null;
 
@@ -201,6 +202,11 @@ function registerIpc() {
     return true;
   });
 
+  // 터미널에서 범위를 고르면 화면 쪽이 그 글자를 보내 온다. 화면 쪽은 클립보드에 쓰기만 하고 읽지 않는다.
+  on('clip:write', (text) => {
+    if (typeof text === 'string' && text.length > 0 && text.length <= CLIP_MAX) clipboard.writeText(text);
+  });
+
   handle('ui:confirm', (message, detail, okLabel) => confirm(String(message), String(detail || ''), String(okLabel || '확인'), 'warning'));
   on('ui:promptReply', (id, value) => {
     const resolve = pendingPrompts.get(id);
@@ -210,12 +216,34 @@ function registerIpc() {
   });
 }
 
+// 단축키는 메뉴에도 보여 준다. 메뉴에서 고르거나 메뉴가 단축키를 가로채면 화면 쪽의 같은 명령을 실행한다.
+// 기본 메뉴의 Cmd+W(창 닫기), Cmd+A(전체 선택), Cmd+=/-/0(화면 확대)은 앱 안의 동작으로 바꿔 쓴다.
 function buildMenu() {
-  // 기본 메뉴의 Cmd+W(창 닫기)를 빼서, 앱 안에서 "분할 창 닫기"로 쓴다.
+  const cmd = (label, accelerator, name) => ({ label, accelerator, click: () => send('menu:cmd', name) });
+  const sep = { type: 'separator' };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
-    { role: 'editMenu' },
-    { label: '보기', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }] },
+    { label: '편집', submenu: [{ role: 'undo' }, { role: 'redo' }, sep, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, cmd('전체 선택', 'CmdOrCtrl+A', 'selectAll')] },
+    { label: '세션', submenu: [cmd('새 세션', 'CmdOrCtrl+N', 'newSession'), cmd('세션 찾기', 'CmdOrCtrl+P', 'findSession')] },
+    {
+      label: '터미널',
+      submenu: [
+        cmd('좌우 분할', 'CmdOrCtrl+D', 'splitRow'), cmd('상하 분할', 'CmdOrCtrl+Shift+D', 'splitCol'), sep,
+        cmd('분할 창 닫기', 'CmdOrCtrl+W', 'closePane'), cmd('탭 닫기', 'CmdOrCtrl+Shift+W', 'closeTab'), sep,
+        cmd('이전 탭', 'CmdOrCtrl+Shift+[', 'prevTab'), cmd('다음 탭', 'CmdOrCtrl+Shift+]', 'nextTab'),
+        cmd('왼쪽 창으로', 'CmdOrCtrl+Alt+Left', 'paneLeft'), cmd('오른쪽 창으로', 'CmdOrCtrl+Alt+Right', 'paneRight'),
+        cmd('위쪽 창으로', 'CmdOrCtrl+Alt+Up', 'paneUp'), cmd('아래쪽 창으로', 'CmdOrCtrl+Alt+Down', 'paneDown'), sep,
+        cmd('화면 지우기', 'CmdOrCtrl+K', 'clear'), cmd('동시 입력 켜기/끄기', 'CmdOrCtrl+Shift+I', 'broadcast'),
+      ],
+    },
+    {
+      label: '보기',
+      submenu: [
+        cmd('SFTP 패널', 'CmdOrCtrl+B', 'sftp'), sep,
+        cmd('글자 크게', 'CmdOrCtrl+=', 'fontUp'), cmd('글자 작게', 'CmdOrCtrl+-', 'fontDown'), cmd('기본 글자 크기', 'CmdOrCtrl+0', 'fontReset'), sep,
+        { role: 'togglefullscreen' }, { role: 'toggleDevTools' },
+      ],
+    },
     { label: '윈도우', submenu: [{ role: 'minimize' }, { role: 'zoom' }] },
   ]));
 }

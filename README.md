@@ -71,15 +71,25 @@ cp -R dist/SSHDeck-darwin-arm64/SSHDeck.app /Applications/
 
 | 키 | 동작 |
 |---|---|
+| Cmd+N | 새 세션 |
+| Cmd+P | 세션 찾기 (검색 칸으로 이동, Enter 로 맨 위 세션 열기, Esc 로 취소) |
 | Cmd+D / Cmd+Shift+D | 좌우 / 상하 분할 |
-| Cmd+W | 현재 분할 창 닫기 |
+| Cmd+W / Cmd+Shift+W | 현재 분할 창 닫기 / 현재 탭 닫기 |
+| Cmd+1~9 | 탭 이동 |
+| Cmd+Shift+[ / Cmd+Shift+] | 이전 / 다음 탭 |
+| Cmd+Option+방향키 | 그 방향의 분할 창으로 이동 |
+| Cmd+K | 터미널 화면 지우기 |
+| Cmd+A | 터미널 내용 전체 선택 (선택하면 바로 복사됨) |
+| Cmd+= / Cmd+- / Cmd+0 | 터미널 글자 크게 / 작게 / 기본 크기 (다음 실행 때도 유지) |
 | Cmd+Shift+I | 동시 입력 켜기/끄기 (현재 탭) |
 | Cmd+B | SFTP 패널 열기/닫기 (기본으로 열려 있고, 닫으면 다음 실행 때도 닫힌 채로 시작) |
-| Cmd+N | 새 세션 |
-| Cmd+1~9 | 탭 이동 |
 | Cmd+왼쪽 / Cmd+오른쪽 | 터미널: 줄 맨 앞 / 맨 끝으로 |
 | Option+왼쪽 / Option+오른쪽 | 터미널: 한 단어 앞 / 뒤로 |
 | Cmd+Backspace / Option+Backspace | 터미널: 커서 앞 전부 / 앞 단어 지우기 |
+
+단축키는 상단 메뉴(세션, 터미널, 보기)에도 나와 있어 메뉴에서 골라도 된다.
+
+터미널에서 마우스로 범위를 선택하면 바로 클립보드에 복사된다 (Cmd+C 를 누르지 않아도 된다).
 
 ## 점프 호스트
 
